@@ -78,6 +78,8 @@ exports.import = function (path) {
 }
 
 exports.initTracer = async function () {
+    // The shim owns the invocation lifecycle; subscribe before initializing the tracer.
+    require("../facade").initializeColdStartCapture();
     // Looks for the function local version of dd-trace first, before using
     // the version provided by the layer
     const tracerPath = resolveTracerPath();

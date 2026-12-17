@@ -67,6 +67,10 @@ function tracer(directory, name, { facade = true, register = true } = {}) {
      globalThis.events.push('${name}:require');
      exports.init = () => { globalThis.events.push('${name}:init'); return exports; };`,
   );
+  write(
+    join(directory, "packages/dd-trace/src/lambda/cold-start.js"),
+    `exports.initialize = () => { globalThis.events ||= []; globalThis.events.push('${name}:capture'); };`,
+  );
   if (facade) {
     write(
       join(directory, "packages/dd-trace/src/lambda/facade.js"),
@@ -429,3 +433,26 @@ for (const telemetryFails of [false, true]) {
     );
   });
 }
+
+test("Lambda import requests capture before loading the selected tracer", () => {
+  const setup = fixture();
+  setup.run(
+    `
+    require('datadog-lambda-js');
+    assert.deepEqual(globalThis.events, ['local:capture']);
+    assert.equal(globalThis._ddtrace, undefined);
+    const loaded = await import(handlerUrl);
+    assert.equal(await loaded.handler(), 1);
+    assert.ok(globalThis.events.indexOf('local:capture') < globalThis.events.indexOf('local:require'));
+  `,
+    { env: { AWS_LAMBDA_FUNCTION_NAME: "capture-owner" } },
+  );
+});
+
+test("non-Lambda constants import leaves tracer and capture unloaded", () => {
+  const setup = fixture();
+  setup.run(`
+    require('datadog-lambda-js');
+    assert.equal(globalThis.events, undefined);
+  `);
+});

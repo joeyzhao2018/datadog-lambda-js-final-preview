@@ -102,6 +102,16 @@ const REQUIRED_METHODS: (keyof LambdaFacade)[] = [
 ];
 
 let facade: LambdaFacade | undefined;
+let captureInitialized = false;
+
+/** Registers the shim's capture lifecycle without initializing the tracer itself. */
+export function initializeColdStartCapture(): void {
+  if (captureInitialized || process.env.AWS_LAMBDA_FUNCTION_NAME === undefined) return;
+  const tracerRequire = createRequire(resolveTracerPath());
+  const capture: { initialize(): void } = tracerRequire("./packages/dd-trace/src/lambda/cold-start");
+  capture.initialize();
+  captureInitialized = true;
+}
 
 /**
  * Resolves the dd-trace Lambda facade.

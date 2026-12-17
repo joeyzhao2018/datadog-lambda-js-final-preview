@@ -50,6 +50,10 @@ function tracer(directory, name) {
     exports.use = () => { globalThis.events.push('${name}:http'); return exports; };
   `,
   );
+  write(
+    join(directory, "packages/dd-trace/src/lambda/cold-start.js"),
+    `exports.initialize = () => { globalThis.events ||= []; globalThis.events.push('${name}:capture'); };`,
+  );
   write(join(directory, "register.js"), `globalThis.events.push('${name}:register');`);
   write(
     join(directory, "packages/dd-trace/src/lambda/facade.js"),
@@ -162,6 +166,7 @@ for (const tool of ["esbuild", "webpack"]) {
                 assert.equal(globalThis.events.filter(event => event === '${selected}:init').length, 2);
                 assert.equal(globalThis.events.filter(event => event === '${selected}:register').length, 1);
                 assert.ok(globalThis.events.every(event => event.startsWith('${selected}:')));
+                assert.equal(globalThis.events.filter(event => event === '${selected}:capture').length, 1);
               `
                   : `
                 const handler = (event, context, callback) => callback(null, event);
@@ -171,7 +176,7 @@ for (const tool of ["esbuild", "webpack"]) {
                 const context = {};
                 wrapped(event, context, (error, result) => { assert.equal(error, null); assert.equal(result, event); });
                 assert.deepEqual(shim.getTraceHeaders(), { selected: '${selected}' });
-                assert.deepEqual(globalThis.events, ['${selected}:facade']);
+                assert.deepEqual(globalThis.events, ['${selected}:capture', '${selected}:facade']);
                 assert.equal(globalThis.forwardedConfig.enhancedMetrics, false);
               `
               }
@@ -181,7 +186,10 @@ for (const tool of ["esbuild", "webpack"]) {
           const cleanEnv = Object.fromEntries(
             Object.entries(process.env).filter(([key]) => !/^(DD_|AWS_|LAMBDA_|NODE_OPTIONS$|NODE_PATH$)/.test(key)),
           );
-          command(process.execPath, [join(deploy, "run.cjs")], { cwd: deploy, env: { ...cleanEnv, NODE_PATH: layer } });
+          command(process.execPath, [join(deploy, "run.cjs")], {
+            cwd: deploy,
+            env: { ...cleanEnv, NODE_PATH: layer, AWS_LAMBDA_FUNCTION_NAME: "bundled-owner" },
+          });
         });
       }
     }

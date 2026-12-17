@@ -1,7 +1,10 @@
 import { Context, Handler } from "aws-lambda";
 
-import { getLambdaFacade, LambdaConfig, TraceHeaders } from "./facade";
+import { getLambdaFacade, initializeColdStartCapture, LambdaConfig, TraceHeaders } from "./facade";
 import { Logger, LogLevel, setLogger, setLogLevel } from "./utils";
+
+// Request capture before the tracer or customer modules load, as the existing shim does.
+initializeColdStartCapture();
 
 // Backwards-compatible type export, TODO deprecate in next major.
 export { TraceHeaders };
