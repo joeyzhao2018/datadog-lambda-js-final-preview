@@ -41,6 +41,8 @@ export interface LambdaConfig {
   apiKey: string;
   apiKeyKMS: string;
   apiKeySecretARN: string;
+  autoPatchHTTP: boolean;
+  shouldRetryMetrics: boolean;
   captureLambdaPayload: boolean;
   captureLambdaPayloadMaxDepth: number;
   createInferredSpan: boolean;
@@ -66,7 +68,7 @@ export interface LambdaConfig {
 export interface InitFailure {
   error: Error;
   functionName: string;
-  /** `Date.now()` at the start of module evaluation. */
+  /** `Date.now()` when the shim catches the module-load failure, matching the source handler. */
   startTime: number;
 }
 
@@ -78,15 +80,22 @@ export interface InitFailure {
  * this package knows about dd-trace's internals — deliberately, because the
  * layer pairs a single shim version with two different tracer majors.
  */
+export interface ShimConfig {
+  defaultConfig: Partial<LambdaConfig>;
+  datadogLambdaVersion: string;
+  getEnvValue(name: string, fallback: string): string;
+}
+
 export interface LambdaFacade {
   wrap<TEvent, TResult>(
     handler: Handler<TEvent, TResult> | any,
     config?: Partial<LambdaConfig>,
+    shimConfig?: ShimConfig,
   ): Handler<TEvent, TResult> | any;
   sendDistributionMetric(name: string, value: number, ...tags: string[]): void;
   sendDistributionMetricWithDate(name: string, value: number, metricTime: Date, ...tags: string[]): void;
   getTraceHeaders(): Partial<TraceHeaders>;
-  reportInitFailure(failure: InitFailure): Promise<void>;
+  reportInitFailure(failure: InitFailure, shimConfig?: ShimConfig): Promise<void>;
 }
 
 /** Tracer versions that provide the internal Lambda bridge. */

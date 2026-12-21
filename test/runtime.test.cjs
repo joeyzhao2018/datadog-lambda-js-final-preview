@@ -76,12 +76,15 @@ function tracer(directory, name, { facade = true, register = true } = {}) {
       join(directory, "packages/dd-trace/src/lambda/facade.js"),
       `globalThis.events ||= [];
        globalThis.events.push('${name}:facade');
-       exports.wrap = (handler, config) => { globalThis.forwardedConfig = config; return handler; };
+       exports.wrap = (handler, config, shimConfig) => {
+         globalThis.forwardedConfig = config; globalThis.shimConfig = shimConfig; return handler;
+       };
        exports.sendDistributionMetric = () => {};
        exports.sendDistributionMetricWithDate = () => {};
        exports.getTraceHeaders = () => ({});
-       exports.reportInitFailure = async failure => {
+       exports.reportInitFailure = async (failure, shimConfig) => {
          globalThis.initFailure = failure;
+         globalThis.shimConfig = shimConfig;
          if (process.env.FAIL_TELEMETRY) throw new Error('telemetry failed');
        };`,
     );
@@ -407,7 +410,7 @@ test("explicit debugLogging and a custom logger override the environment", () =>
 });
 
 for (const telemetryFails of [false, true]) {
-  test(`init failure retains the load start and original error (telemetry rejects: ${telemetryFails})`, () => {
+  test(`init failure retains the source catch timestamp and original error (telemetry rejects: ${telemetryFails})`, () => {
     const setup = fixture();
     write(join(setup.directory, "customer.mjs"), "Date.now = () => 9000; throw globalThis.customerFailure;");
     setup.run(
@@ -418,7 +421,7 @@ for (const telemetryFails of [false, true]) {
       const errors = [];
       shim.setLogger({ debug() {}, warn() {}, error: message => errors.push(JSON.parse(message)) });
       await assert.rejects(import(handlerUrl), error => error === globalThis.customerFailure);
-      assert.equal(globalThis.initFailure.startTime, 1000);
+      assert.equal(globalThis.initFailure.startTime, 9000);
       assert.equal(globalThis.initFailure.error, globalThis.customerFailure);
       assert.equal(globalThis.initFailure.functionName, 'customer.handler');
       assert.equal(errors.length, ${telemetryFails ? 1 : 0});
@@ -456,3 +459,41 @@ test("non-Lambda constants import leaves tracer and capture unloaded", () => {
     assert.equal(globalThis.events, undefined);
   `);
 });
+
+test("forwards the live defaults and shim version separately from customer options", () => {
+  fixture().run(`
+    const shim = require('datadog-lambda-js');
+    const { datadogLambdaVersion } = require('datadog-lambda-js/dist/constants');
+    const config = { enhancedMetrics: false };
+    shim.datadog(() => {}, config);
+    assert.equal(globalThis.forwardedConfig, config);
+    assert.equal(globalThis.shimConfig.defaultConfig, shim.defaultConfig);
+    assert.equal(globalThis.shimConfig.datadogLambdaVersion, datadogLambdaVersion);
+    assert.equal('datadogLambdaVersion' in config, false);
+    assert.equal('datadogLambdaVersion' in shim.defaultConfig, false);
+  `);
+});
+
+for (const enabled of [false, true]) {
+  test(`init delegate preserves the facade Promise and metadata, enabled=${enabled}`, () => {
+    fixture().run(
+      `
+      const shim = require('datadog-lambda-js');
+      const facade = require('dd-trace/packages/dd-trace/src/lambda/facade');
+      const pending = Promise.resolve();
+      let failure;
+      facade.reportInitFailure = (value, binding) => {
+        failure = value;
+        assert.equal(binding.defaultConfig, shim.defaultConfig);
+        assert.equal(binding.datadogLambdaVersion, require('datadog-lambda-js/dist/constants').datadogLambdaVersion);
+        return pending;
+      };
+      const error = new Error('load failed');
+      assert.equal(shim.emitTelemetryOnErrorOutsideHandler(error, 'index.handler', 123), pending);
+      assert.equal(failure.error, error);
+      assert.equal(failure.startTime, 123);
+    `,
+      { env: { DD_TRACE_ENABLED: String(enabled) } },
+    );
+  });
+}

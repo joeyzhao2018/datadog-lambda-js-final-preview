@@ -1,5 +1,7 @@
 import { Context, Handler } from "aws-lambda";
 
+import { datadogLambdaVersion } from "./constants";
+
 import { getLambdaFacade, initializeColdStartCapture, LambdaConfig, TraceHeaders } from "./facade";
 import { Logger, LogLevel, setLogger, setLogLevel } from "./utils";
 
@@ -94,7 +96,7 @@ export function datadog<TEvent, TResult>(
     setLogger(config.logger);
   }
 
-  return getLambdaFacade().wrap(handler, config);
+  return getLambdaFacade().wrap(handler, config, shimConfig);
 }
 
 /** Submits a custom distribution metric. */
@@ -110,14 +112,15 @@ export function sendDistributionMetricWithDate(name: string, value: number, metr
 /**
  * The historical default configuration.
  *
- * dd-trace owns the live defaults now, so this is a frozen record of the values
- * the shim used to apply, kept because `datadog(handler, { ...defaultConfig, x })`
- * is a documented pattern. Reading it is safe; it no longer drives behaviour.
+ * dd-trace normalizes this same object when options are omitted, retaining the
+ * source mutation lifetime and `datadog(handler, { ...defaultConfig, x })` pattern.
  */
 export const defaultConfig: Config = {
   apiKey: "",
   apiKeyKMS: "",
   apiKeySecretARN: "",
+  autoPatchHTTP: true,
+  shouldRetryMetrics: false,
   captureLambdaPayload: false,
   captureLambdaPayloadMaxDepth: 10,
   createInferredSpan: true,
@@ -138,6 +141,8 @@ export const defaultConfig: Config = {
   appsecEnabled: false,
 };
 
+const shimConfig = { defaultConfig, datadogLambdaVersion, getEnvValue };
+
 /**
  * Splits Lambda handler arguments into their named parts.
  *
@@ -148,8 +153,8 @@ export function extractArgs<TEvent>(isResponseStreamFunction: boolean, ...args: 
   const context: Context = isResponseStreamFunction
     ? args[2]
     : args.length > 0
-    ? (args[1] as Context)
-    : ({} as Context);
+      ? (args[1] as Context)
+      : ({} as Context);
   const event: TEvent = args[0];
   const responseStream: any = isResponseStreamFunction ? args[1] : undefined;
   return { context, event, responseStream };
@@ -179,10 +184,15 @@ export function getEnvValue(key: string, defaultValue: string): string {
  * error off, so dd-trace cannot observe this on its own. The shim detects it
  * and dd-trace renders it.
  */
-export async function emitTelemetryOnErrorOutsideHandler(
+export function emitTelemetryOnErrorOutsideHandler(
   error: Error,
   functionName: string,
   startTime: number,
 ): Promise<void> {
-  await getLambdaFacade().reportInitFailure({ error, functionName, startTime });
+  try {
+    return getLambdaFacade().reportInitFailure({ error, functionName, startTime }, shimConfig);
+  } catch (error) {
+    // Keep the public Promise contract when facade resolution fails synchronously.
+    return Promise.reject(error);
+  }
 }
