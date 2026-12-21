@@ -214,7 +214,8 @@ test("manual wrapping forwards the current shim extractor contract unchanged", (
           for (const traceExtractor of [extractor, async (...args) => extractor(...args)]) {
             const config = { traceExtractor };
             datadog(() => {}, config);
-            assert.equal(globalThis.forwardedConfig, config);
+            assert.notEqual(globalThis.forwardedConfig, config);
+            assert.equal(globalThis.shimConfig.userConfig, config);
             assert.equal(globalThis.forwardedConfig.traceExtractor, traceExtractor);
             assert.equal(await globalThis.forwardedConfig.traceExtractor(event, context), result);
           }
@@ -466,8 +467,9 @@ test("forwards the live defaults and shim version separately from customer optio
     const { datadogLambdaVersion } = require('datadog-lambda-js/dist/constants');
     const config = { enhancedMetrics: false };
     shim.datadog(() => {}, config);
-    assert.equal(globalThis.forwardedConfig, config);
-    assert.equal(globalThis.shimConfig.defaultConfig, shim.defaultConfig);
+    assert.notEqual(globalThis.forwardedConfig, config);
+            assert.equal(globalThis.shimConfig.userConfig, config);
+    assert.equal(globalThis.shimConfig.getConfig(), shim.defaultConfig);
     assert.equal(globalThis.shimConfig.datadogLambdaVersion, datadogLambdaVersion);
     assert.equal('datadogLambdaVersion' in config, false);
     assert.equal('datadogLambdaVersion' in shim.defaultConfig, false);
@@ -484,7 +486,7 @@ for (const enabled of [false, true]) {
       let failure;
       facade.reportInitFailure = (value, binding) => {
         failure = value;
-        assert.equal(binding.defaultConfig, shim.defaultConfig);
+        assert.equal(binding.getConfig(), shim.defaultConfig);
         assert.equal(binding.datadogLambdaVersion, require('datadog-lambda-js/dist/constants').datadogLambdaVersion);
         return pending;
       };

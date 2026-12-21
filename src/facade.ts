@@ -33,9 +33,8 @@ export type TraceExtractor = (event: any, context: Context) => Promise<TraceCont
 /**
  * Per-handler configuration accepted by `datadog()`.
  *
- * dd-trace owns every default and every environment-variable fallback; values
- * passed here are programmatic overrides layered on top. Names are the legacy
- * shim spellings, preserved for compatibility — the facade maps them.
+ * The shim resolves source defaults and environment fallbacks before forwarding
+ * these legacy option names to the native Lambda implementation.
  */
 export interface LambdaConfig {
   apiKey: string;
@@ -61,7 +60,7 @@ export interface LambdaConfig {
   siteURL: string;
   forceWrap: boolean;
   /** Custom trace-context extractor, optionally loaded by `DD_TRACE_EXTRACTOR`. */
-  traceExtractor: TraceExtractor;
+  traceExtractor?: TraceExtractor;
 }
 
 /** Details of a handler that could not be loaded. */
@@ -81,9 +80,9 @@ export interface InitFailure {
  * layer pairs a single shim version with two different tracer majors.
  */
 export interface ShimConfig {
-  defaultConfig: Partial<LambdaConfig>;
   datadogLambdaVersion: string;
-  getEnvValue(name: string, fallback: string): string;
+  userConfig?: Partial<LambdaConfig>;
+  getConfig(): LambdaConfig;
 }
 
 export interface LambdaFacade {

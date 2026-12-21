@@ -1,9 +1,13 @@
-import { Config, TraceHeaders, datadog, getTraceHeaders } from "datadog-lambda-js";
+import { Config, TraceHeaders, datadog, defaultConfig, getTraceHeaders } from "datadog-lambda-js";
 import { LambdaConfig } from "datadog-lambda-js/dist/facade";
 import { SampleMode, TraceContext, TraceExtractor, TraceSource } from "./current-shim-contract";
 
 declare const existingExtractor: TraceExtractor;
-const config: Config = { traceExtractor: existingExtractor };
+const config: Partial<Config> = { traceExtractor: existingExtractor };
+const resolved: Config = { ...defaultConfig };
+const apiKey: string = resolved.apiKey;
+// @ts-expect-error The resolved source Config requires its defaulted fields.
+const incompleteResolved: Config = { traceExtractor: existingExtractor };
 const facadeConfig: Partial<LambdaConfig> = { traceExtractor: existingExtractor };
 datadog(async () => "result", config);
 

@@ -65,11 +65,10 @@ interface GlobalConfig {
 /**
  * Configuration options for Datadog's Lambda wrapper.
  *
- * Every field is forwarded to dd-trace, which owns the behaviour and the
- * environment-variable fallbacks. Fields are kept optional and additive: this
- * type is a compatibility surface, so a field is never removed in a minor.
+ * Config describes resolved source defaults. datadog() accepts partial overrides
+ * and resolves legacy environment values before calling the native facade.
  */
-export type Config = Partial<LambdaConfig> & Partial<GlobalConfig>;
+export type Config = LambdaConfig & GlobalConfig;
 
 /**
  * Wraps an AWS Lambda handler to add Datadog tracing and metrics.
@@ -85,18 +84,13 @@ export type Config = Partial<LambdaConfig> & Partial<GlobalConfig>;
  */
 export function datadog<TEvent, TResult>(
   handler: Handler<TEvent, TResult> | any,
-  config?: Config,
+  config?: Partial<Config>,
 ): Handler<TEvent, TResult> | any {
-  // Applied before delegating so that shim-owned logs (handler resolution,
-  // loader registration) honour the caller's intent too, not just dd-trace's.
-  if (config?.debugLogging !== undefined) {
-    setLogLevel(config.debugLogging ? LogLevel.DEBUG : LogLevel.ERROR);
-  }
-  if (config?.logger !== undefined) {
-    setLogger(config.logger);
-  }
-
-  return getLambdaFacade().wrap(handler, config, shimConfig);
+  const finalConfig = getConfig(config);
+  if (handler._ddWrapped !== undefined && !finalConfig.forceWrap) return handler;
+  setLogLevel(finalConfig.debugLogging ? LogLevel.DEBUG : LogLevel.ERROR);
+  if (finalConfig.logger) setLogger(finalConfig.logger);
+  return getLambdaFacade().wrap(handler, finalConfig, { ...shimConfig, userConfig: config });
 }
 
 /** Submits a custom distribution metric. */
@@ -112,8 +106,8 @@ export function sendDistributionMetricWithDate(name: string, value: number, metr
 /**
  * The historical default configuration.
  *
- * dd-trace normalizes this same object when options are omitted, retaining the
- * source mutation lifetime and `datadog(handler, { ...defaultConfig, x })` pattern.
+ * The source normalizer reuses this object when options are omitted, retaining
+ * default mutation and `datadog(handler, { ...defaultConfig, x })` behavior.
  */
 export const defaultConfig: Config = {
   apiKey: "",
@@ -141,7 +135,7 @@ export const defaultConfig: Config = {
   appsecEnabled: false,
 };
 
-const shimConfig = { defaultConfig, datadogLambdaVersion, getEnvValue };
+const shimConfig = { datadogLambdaVersion, getConfig };
 
 /**
  * Splits Lambda handler arguments into their named parts.
@@ -163,6 +157,115 @@ export function extractArgs<TEvent>(isResponseStreamFunction: boolean, ...args: 
 /** Returns the Datadog propagation headers for the active invocation. */
 export function getTraceHeaders(): Partial<TraceHeaders> {
   return getLambdaFacade().getTraceHeaders();
+}
+
+/** Preserves the source wrapper's defaults, coercions and shared-object lifetime. */
+function getConfig(userConfig?: Partial<Config>): Config {
+  let config: Config;
+
+  if (userConfig === undefined) {
+    config = defaultConfig;
+  } else {
+    config = {
+      ...defaultConfig,
+      ...userConfig,
+    };
+  }
+  if (config.apiKey === "") {
+    config.apiKey = getEnvValue(apiKeyEnvVar, "");
+  }
+
+  if (config.siteURL === "") {
+    config.siteURL = getEnvValue(siteURLEnvVar, defaultSiteURL);
+  }
+
+  if (config.apiKeyKMS === "") {
+    config.apiKeyKMS = getEnvValue(apiKeyKMSEnvVar, "");
+  }
+
+  if (config.apiKeySecretARN === "") {
+    config.apiKeySecretARN = getEnvValue(apiKeySecretARNEnvVar, "");
+  }
+
+  if (userConfig === undefined || userConfig.injectLogContext === undefined) {
+    const result = getEnvValue(logInjectionEnvVar, "true").toLowerCase();
+    config.injectLogContext = result === "true";
+  }
+
+  if (userConfig === undefined || userConfig.debugLogging === undefined) {
+    const result = getEnvValue(logLevelEnvVar, "ERROR").toLowerCase();
+    config.debugLogging = result === "debug";
+  }
+  if (userConfig === undefined || userConfig.logForwarding === undefined) {
+    const result = getEnvValue(logForwardingEnvVar, "false").toLowerCase();
+    config.logForwarding = result === "true";
+  }
+  if (userConfig === undefined || userConfig.enhancedMetrics === undefined) {
+    const result = getEnvValue(enhancedMetricsEnvVar, "true").toLowerCase();
+    config.enhancedMetrics = result === "true";
+  }
+  if (userConfig === undefined || userConfig.mergeDatadogXrayTraces === undefined) {
+    const result = getEnvValue(mergeXrayTracesEnvVar, "false").toLowerCase();
+    config.mergeDatadogXrayTraces = result === "true";
+  }
+
+  if (userConfig === undefined || userConfig.captureLambdaPayload === undefined) {
+    const result = getEnvValue(captureLambdaPayloadEnvVar, "false").toLowerCase();
+    config.captureLambdaPayload = result === "true";
+  }
+
+  if (userConfig === undefined || userConfig.createInferredSpan === undefined) {
+    const result = getEnvValue(traceManagedServicesEnvVar, "true").toLowerCase();
+    config.createInferredSpan = result === "true";
+  }
+
+  if (userConfig === undefined || userConfig.encodeAuthorizerContext === undefined) {
+    const result = getEnvValue(encodeAuthorizerContextEnvVar, "true").toLowerCase();
+    config.encodeAuthorizerContext = result === "true";
+  }
+
+  if (userConfig === undefined || userConfig.decodeAuthorizerContext === undefined) {
+    const result = getEnvValue(decodeAuthorizerContextEnvVar, "true").toLowerCase();
+    config.decodeAuthorizerContext = result === "true";
+  }
+
+  if (userConfig === undefined || userConfig.minColdStartTraceDuration === undefined) {
+    config.minColdStartTraceDuration = Number(getEnvValue(minColdStartTraceDurationEnvVar, "3"));
+  }
+
+  if (userConfig === undefined || userConfig.minColdStartTraceDuration === undefined) {
+    config.coldStartTraceSkipLib = getEnvValue(coldStartTraceSkipLibEnvVar, "./opentracing/tracer");
+  }
+
+  if (userConfig === undefined || userConfig.captureLambdaPayloadMaxDepth === undefined) {
+    config.captureLambdaPayloadMaxDepth = Number(getEnvValue(captureLambdaPayloadMaxDepthEnvVar, "10"));
+  }
+
+  if (userConfig === undefined || userConfig.localTesting === undefined) {
+    const result = getEnvValue(localTestingEnvVar, "false").toLowerCase();
+    // TODO deprecate 1 for truthy, this shouldn't have been allowed
+    // but the extension allows it, so we must as well
+    // @ts-ignore-next-line
+    config.localTesting = result === "true" || result === "1";
+  }
+
+  if (userConfig === undefined || userConfig.addSpanPointers === undefined) {
+    const result = getEnvValue(addSpanPointersEnvVar, "true").toLowerCase();
+    config.addSpanPointers = result === "true";
+  }
+
+  if (userConfig === undefined || userConfig.dataStreamsEnabled === undefined) {
+    const result = getEnvValue(dataStreamsEnabledEnvVar, "false").toLowerCase();
+    const validEnabledValues = new Set(["true", "1", "yes", "y", "on"]);
+    config.dataStreamsEnabled = validEnabledValues.has(result);
+  }
+
+  if (userConfig === undefined || userConfig.appsecEnabled === undefined) {
+    const result = getEnvValue(appsecEnabledEnvVar, "false").toLowerCase();
+    config.appsecEnabled = result === "true" || result === "1";
+  }
+
+  return config;
 }
 
 /**
